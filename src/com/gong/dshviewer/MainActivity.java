@@ -68,6 +68,13 @@ public class MainActivity extends Activity {
   private boolean drawerOpen = false;
   private TextView leaseView;
   private static final int COOKIE_DAYS = 180;
+  // 会话列表分页: 每次只加载 6 个(含标题), 底部"加载更多"再取下一页
+  private JSONArray sessCache;
+  private JSONObject sessTitleCache = new JSONObject();
+  private int sessShown = 0;
+  private boolean sessLoading = false;
+  private TextView sessMoreView;
+  private static final int SESS_PAGE = 6;
   private static final String LAN = "http://192.168.1.2:3099";
   private static final String TUN = "http://10.8.0.2:3099";
   private static final int C_BG = 0xFFF6F7FA;
@@ -620,14 +627,18 @@ public class MainActivity extends Activity {
   private void populateDrawerSessions() {
     final String base = prefs.getString("base", LAN);
     final String cookie = authCookie();
+    sessLoading = true;
+    sessCache = null;
+    sessShown = 0;
+    sessTitleCache = new JSONObject();
     runOnUiThread(() -> {
       drawerSessions.removeAllViews();
+      sessMoreView = null;
       TextView loading = txt("加载中...", 12, C_FAINT, false);
       loading.setPadding(dpi(36), dpi(18), dpi(36), dpi(18));
       drawerSessions.addView(loading);
     });
     new Thread(() -> {
-      final ArrayList<String[]> rows = new ArrayList<>();
       try {
         HttpURLConnection c = (HttpURLConnection) new URL(base + "/taskwatch/chat/sessions").openConnection();
         c.setRequestProperty("Cookie", cookie);
@@ -636,25 +647,52 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder(); String l;
         while ((l = r.readLine()) != null) sb.append(l);
         r.close();
-        JSONArray arr = new JSONObject(sb.toString()).getJSONArray("sessions");
+        sessCache = new JSONObject(sb.toString()).getJSONArray("sessions");
+      } catch (Exception e) {
+        sessCache = null;
+        runOnUiThread(() -> {
+          drawerSessions.removeAllViews();
+          TextView err = txt("获取会话列表失败", 12, C_FAINT, false);
+          err.setPadding(dpi(36), dpi(18), dpi(36), dpi(18));
+          drawerSessions.addView(err);
+          sessLoading = false;
+        });
+        return;
+      }
+      loadSessionPage(base, cookie, true);
+    }).start();
+  }
 
-        // 真实标题: 冷会话的 title 为空, 需从事件日志取(chat/titles), 页面本身也是这么补的
-        ArrayList<String> missing = new ArrayList<>();
-        for (int i = 0; i < arr.length(); i++) {
-          if (arr.getJSONObject(i).optString("title", "").isEmpty()) {
-            missing.add(arr.getJSONObject(i).getString("id"));
+  /** 底部"加载更多": 再取下一页 6 个追加 */
+  private void loadMoreSessions() {
+    if (sessLoading || sessCache == null) return;
+    if (sessShown >= sessCache.length()) return;
+    sessLoading = true;
+    loadSessionPage(prefs.getString("base", LAN), authCookie(), false);
+  }
+
+  /** 取下一页(最多 SESS_PAGE 个): 只为这一页缺标题的会话补 titles(一次请求), 追加进列表 */
+  private void loadSessionPage(final String base, final String cookie, final boolean first) {
+    new Thread(() -> {
+      ArrayList<String[]> rows = new ArrayList<>();
+      int total = 0, start = sessShown, end = start;
+      try {
+        total = sessCache != null ? sessCache.length() : 0;
+        end = Math.min(start + SESS_PAGE, total);
+        // 1) 本页缺标题的 id (≤6 个, 一次 titles 请求)
+        StringBuilder missing = new StringBuilder();
+        for (int i = start; i < end; i++) {
+          JSONObject o = sessCache.getJSONObject(i);
+          String id = o.getString("id");
+          if (o.optString("title", "").isEmpty() && sessTitleCache.optString(id, "").isEmpty()) {
+            if (missing.length() > 0) missing.append(',');
+            missing.append(id);
           }
         }
-        JSONObject titles = new JSONObject();
-        try {
-          for (int i = 0; i < missing.size(); i += 15) {
-            StringBuilder chunk = new StringBuilder();
-            for (int j = i; j < Math.min(i + 15, missing.size()); j++) {
-              if (chunk.length() > 0) chunk.append(',');
-              chunk.append(missing.get(j));
-            }
+        if (missing.length() > 0) {
+          try {
             HttpURLConnection tc = (HttpURLConnection) new URL(
-                base + "/taskwatch/chat/titles?ids=" + android.net.Uri.encode(chunk.toString())).openConnection();
+                base + "/taskwatch/chat/titles?ids=" + android.net.Uri.encode(missing.toString())).openConnection();
             tc.setRequestProperty("Cookie", cookie);
             tc.setConnectTimeout(8000); tc.setReadTimeout(12000);
             BufferedReader tr = new BufferedReader(new InputStreamReader(tc.getInputStream(), StandardCharsets.UTF_8));
@@ -664,18 +702,18 @@ public class MainActivity extends Activity {
             JSONObject tjo = new JSONObject(tsb.toString()).optJSONObject("titles");
             if (tjo != null) {
               java.util.Iterator<String> it = tjo.keys();
-              while (it.hasNext()) { String k = it.next(); titles.put(k, tjo.optString(k, "")); }
+              while (it.hasNext()) { String k = it.next(); sessTitleCache.put(k, tjo.optString(k, "")); }
             }
+          } catch (Exception te) {
+            // 标题补全失败不阻塞这一页
           }
-        } catch (Exception te) {
-          // 标题补全失败不阻塞列表
         }
-
-        for (int i = 0; i < arr.length(); i++) {
-          JSONObject o = arr.getJSONObject(i);
+        // 2) 组装这一页的行
+        for (int i = start; i < end; i++) {
+          JSONObject o = sessCache.getJSONObject(i);
           String id = o.getString("id");
           String t = o.optString("title", "");
-          if (t.isEmpty()) t = titles.optString(id, "");
+          if (t.isEmpty()) t = sessTitleCache.optString(id, "");
           if (t.isEmpty()) t = o.optString("fallback", "");
           if (t.isEmpty()) t = "(无标题)";
           boolean run = o.optBoolean("running", false);
@@ -687,14 +725,25 @@ public class MainActivity extends Activity {
       } catch (Exception e) {
         rows.add(new String[]{"获取会话列表失败", "", "0", ""});
       }
+      final int totalF = total, endF = end;
       runOnUiThread(() -> {
-        drawerSessions.removeAllViews();
-        for (int i = 0; i < rows.size(); i++) {
-          final String[] r = rows.get(i);
+        if (first) drawerSessions.removeAllViews();
+        if (sessMoreView != null) { drawerSessions.removeView(sessMoreView); sessMoreView = null; }
+        for (String[] r : rows) {
+          if (drawerSessions.getChildCount() > 0) drawerSessions.addView(hairline());
           LinearLayout row = sessionRow(r[0], "1".equals(r[2]), r[1], r[3]);
           drawerSessions.addView(row, mp());
-          if (i < rows.size() - 1) drawerSessions.addView(hairline());
         }
+        sessShown = endF;
+        if (sessShown < totalF) {
+          if (drawerSessions.getChildCount() > 0) drawerSessions.addView(hairline());
+          TextView more = center("加载更多 (还有 " + (totalF - sessShown) + " 个)", 12, C_P1, false);
+          more.setPadding(dpi(0), dpi(20), dpi(0), dpi(20));
+          more.setOnClickListener(v -> loadMoreSessions());
+          sessMoreView = more;
+          drawerSessions.addView(more, mp());
+        }
+        sessLoading = false;
       });
     }).start();
   }

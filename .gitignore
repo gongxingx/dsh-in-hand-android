@@ -1,7 +1,7 @@
 # ===== 构建产物 =====
 *.apk
 # 例外: 只保留最新一版安装包
-!dsh-in-hand-android-v0.1.apk
+!dsh-in-hand-android-v0.2.apk
 *.aab
 *.ap_
 *.dex
