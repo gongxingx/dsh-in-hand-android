@@ -92,7 +92,7 @@ apksigner sign --ks <你的签名密钥> --out dsh.apk aligned.apk
 
 ## 最新安装包
 
-仓库根目录：`掌上DSH-v7.8-毛玻璃抽屉.apk`
+仓库根目录：`dsh-in-hand-android-v0.1.apk`
 
 ## 致谢
 
