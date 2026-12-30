@@ -1,0 +1,29 @@
+# ===== 构建产物 =====
+*.apk
+*.aab
+*.ap_
+*.dex
+classes/
+gen/
+build/
+*.class
+
+# ===== 签名密钥(不公开) =====
+*.ks
+*.keystore
+*.jks
+debug.ks
+
+# ===== 本地 / IDE / 系统文件 =====
+.idea/
+.gradle/
+local.properties
+.DS_Store
+*.log
+*.bak-*
+
+# ===== 本项目不随 App 公开的本地内容 =====
+docs/
+server/
+.dsh-project-memory/
+TODO.md
